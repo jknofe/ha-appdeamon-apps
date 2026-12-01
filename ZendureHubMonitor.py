@@ -34,7 +34,7 @@ from app_helpers import publish_succeeded
 
 # Bump before each deploy and grep the AppDaemon log for it to confirm the
 # new file actually landed on the host (deploys are manual file copies).
-VERSION = "2026-07-25-1"
+VERSION = "2026-12-01-1"
 
 BYPASS_REPORTED_SENSOR = "sensor.zendure_mqtt_bypass"
 
@@ -71,6 +71,20 @@ def firmware_init_payloads(min_soc_pct, pass_mode):
     ]
 
 
+def fallback_bypass_timestamp(now, weekly_force_hours, margin_hours=1):
+    """Seed for a missing/unparseable bypass timestamp: just past the weekly
+    force-charge threshold, so an unknown bypass time always means 'charge'.
+
+    A lost timestamp carries no information, so it must never be more
+    permissive than any real value it may have replaced. The old seed
+    (now - 7 d = 168 h) sat below the 174 h force threshold: on 2026-12-01 an
+    HA restart wiped a 14-day-old timestamp that was holding the system in
+    weekly force-charge, the reseed released it, and SoC 99 % went straight
+    to 'free' and drained.
+    """
+    return now - datetime.timedelta(hours=weekly_force_hours + margin_hours)
+
+
 def bypass_status(app_active, zendure_active):
     """Combine our predicate with Zendure's reported `pass` flag.
     Returns 'none' / 'app_only' / 'zendure_only' / 'both'."""
@@ -91,7 +105,9 @@ class ZendureHubMonitor(hass.Hass):
         bypass = a.get("bypass_tracker", {})
         self.debounce_seconds           = bypass.get("debounce_seconds", 60)
         self.solar_threshold_w          = bypass.get("solar_threshold_w", 50)
-        self.fallback_days_when_missing = bypass.get("fallback_days_when_missing", 7)
+        # Must equal zendure_setpoint.weekly_charge_force_hours (shared YAML
+        # anchor): a missing timestamp is seeded just past it.
+        self.weekly_force_hours         = bypass.get("weekly_charge_force_hours", 174)
         fw = a.get("firmware_init", {})
         self.init_min_soc               = fw.get("min_soc", 10)    # % - multiplied ×10 before sending
         self.init_pass_mode             = fw.get("pass_mode", 0)   # normal
@@ -135,8 +151,9 @@ class ZendureHubMonitor(hass.Hass):
 
     def _bootstrap_bypass_timestamp(self):
         """Ensure sensor.zendure_bypass_reached_at has a parseable ISO timestamp.
-        Without one, the setpoint app sees "never bypassed" forever and the
-        weekly force-charge fires every tick."""
+        A missing one (HA does not restore API-created states on restart) is
+        seeded past the weekly force-charge threshold, so ZendureSetpoint
+        charges until the next real bypass instead of draining."""
         raw = self.get_state("sensor.zendure_bypass_reached_at")
         if raw and raw not in ("unknown", "unavailable"):
             try:
@@ -145,9 +162,10 @@ class ZendureHubMonitor(hass.Hass):
             except (ValueError, TypeError):
                 self.log(f"bypass_reached_at unparseable ({raw!r}), seeding fallback",
                          level="WARNING")
-        seed = self.datetime() - datetime.timedelta(days=self.fallback_days_when_missing)
+        seed = fallback_bypass_timestamp(self.datetime(), self.weekly_force_hours)
         self._write_bypass_sensor(seed)
-        self.log(f"bypass_reached_at seeded {seed.isoformat()}", level="WARNING")
+        self.log(f"bypass_reached_at missing, seeded {seed.isoformat()} - "
+                 f"weekly force-charge active until next bypass", level="WARNING")
 
     def _write_bypass_sensor(self, ts):
         # device_class=timestamp requires TZ-aware ISO-8601.

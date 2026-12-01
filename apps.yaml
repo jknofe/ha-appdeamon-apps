@@ -34,7 +34,7 @@ zendure_setpoint:
   batt_floor_default: 20               # %  - discharge floor outside the post-bypass window
   soc_promote_to_free: 30              # %  - SoC at/above which we commit to drain for the cycle
   solar_threshold_w: 100               # W  - solar input above this counts as "real daytime"
-  weekly_charge_force_hours: 174       # h  - without a confirmed bypass forces 'charge'
+  weekly_charge_force_hours: &weekly_force 174  # h - without a confirmed bypass forces 'charge'
 
 energy_meter_totals:
   module: EnergyMeterTotals
@@ -57,7 +57,10 @@ zendure_hub_monitor:
   bypass_tracker:
     debounce_seconds: 60               # confirm bypass after this many seconds of stable predicate
     solar_threshold_w: 50              # solar must exceed this for the predicate (strict >)
-    fallback_days_when_missing: 7      # bootstrap timestamp when sensor is missing/unparseable
+    # Missing/unparseable timestamp is seeded just past this, so a lost
+    # sensor (HA restart) means force-charge, never drain. YAML anchor keeps
+    # it equal to zendure_setpoint.weekly_charge_force_hours.
+    weekly_charge_force_hours: *weekly_force
   firmware_init:
     min_soc: 10                        # % - app multiplies ×10 before sending to Zendure
     pass_mode: 0                       # 0 = normal operation

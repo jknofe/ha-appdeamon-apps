@@ -102,7 +102,7 @@ Out of scope: `zendure_state_decoder.py`, `zendure_battery_state.py`, `power_*.p
 
 ### Bypass tracker setup
 - **BT-1** Bypass tracker hosted in `ZendureHubMonitor.initialize()`. Runs event-driven, not on a timer.
-- **BT-2** Bootstrap on init: read `sensor.zendure_bypass_reached_at`. If parseable ISO timestamp -> no-op. If missing/`unknown`/`unavailable`/unparseable -> write `now() - fallback_days_when_missing` and log WARNING.
+- **BT-2** Bootstrap on init: read `sensor.zendure_bypass_reached_at`. If parseable ISO timestamp -> no-op. If missing/`unknown`/`unavailable`/unparseable -> write `now() - (weekly_charge_force_hours + 1 h)` (`fallback_bypass_timestamp`) and log WARNING. An unknown bypass time must keep the weekly force-charge active, never release it.
 - **BT-3** All timestamp writes use `self.datetime().isoformat()` with attributes `{device_class: timestamp, friendly_name: 'Zendure Bypass Reached At'}`. TZ-aware.
 
 ### Bypass predicate (pure function `is_bypass_active`)
@@ -151,7 +151,7 @@ Out of scope: `zendure_state_decoder.py`, `zendure_battery_state.py`, `power_*.p
 - **CFG-3** Setpoint constants: `max_cap`, `power_step`, `power_target_bias_steps`, `batt_floor_after_bypass`, `batt_floor_default`, `soc_promote_to_free`, `solar_threshold_w`, `weekly_charge_force_hours`. `POST_BYPASS_WINDOW_HOURS` and `LATCH_HYSTERESIS_PCT` are class constants, not config keys.
 - **CFG-4** `dry_run` (bool) in both `zendure_setpoint` and `zendure_hub_monitor`. Both values must match.
 - **CFG-5** `power_inputs` YAML anchor: `power_consumption`, `solar_primary_power`, `solar_secondary_power`, `solar_input_power`. Shared between both apps.
-- **CFG-6** Bypass tracker: `bypass_tracker.debounce_seconds`, `bypass_tracker.solar_threshold_w`, `bypass_tracker.fallback_days_when_missing`.
+- **CFG-6** Bypass tracker: `bypass_tracker.debounce_seconds`, `bypass_tracker.solar_threshold_w`, `bypass_tracker.weekly_charge_force_hours` (YAML anchor, equal to `zendure_setpoint.weekly_charge_force_hours`).
 - **CFG-7** Firmware init: `firmware_init.min_soc` (percent), `firmware_init.pass_mode`.
 - **CFG-8** EnergyMeterTotals: `sensors` list, `legacy_kwh_offset` (float kWh).
 
@@ -160,7 +160,7 @@ Out of scope: `zendure_state_decoder.py`, `zendure_battery_state.py`, `power_*.p
 
 ## 8. Persistence requirements
 
-- **PS-1** `sensor.zendure_bypass_reached_at` is the canonical bypass-time source. Survives HA restarts via the recorder DB. Bootstrap fallback (BT-2) covers the case where it is missing or stale.
+- **PS-1** `sensor.zendure_bypass_reached_at` is the canonical bypass-time source. It does NOT survive an HA restart (HA never restores API-created states; the recorder only keeps history). Bootstrap fallback (BT-2) reseeds it fail-safe.
 - **PS-2** `sensor.zendure_setpoint` survives restarts; bootstraps `setpoint_old` on first cycle for change-detection.
 - **PS-3** `charge_latch` bootstraps from `sensor.zendure_battery_discharged` (or `*_shadow` fallback) on `initialize()` so a restart mid-discharge does not briefly re-enable drain.
 - **PS-4** `free_latch` is in-memory only. Not persisted -- re-derived from the first tick. Worst case after restart: one tick in `solar-only` instead of `free` if SoC is between `floor` and `soc_promote`. Acceptable.

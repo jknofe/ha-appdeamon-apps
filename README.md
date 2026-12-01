@@ -66,7 +66,7 @@ Two responsibilities in one app:
 |---|---|---|
 | `bypass_tracker.debounce_seconds` | `60` | Hold time before latching timestamp |
 | `bypass_tracker.solar_threshold_w` | `50` | Min solar input for bypass predicate (W) |
-| `bypass_tracker.fallback_days_when_missing` | `7` | Bootstrap age when sensor is missing |
+| `bypass_tracker.weekly_charge_force_hours` | `174` | Same value as `zendure_setpoint.weekly_charge_force_hours` (YAML anchor). A missing bypass timestamp is seeded just past it, so a lost sensor means force-charge, never drain |
 | `firmware_init.min_soc` | `10` | Hard discharge floor (%) - multiplied ×10 by the app before sending (Zendure uses 0.1 % units, so `200` = 20 %). Must stay at or below `batt_floor_after_bypass`, or the hub stops discharging before the soft floor is reached and the post-bypass deep-drain window silently dies. |
 | `firmware_init.pass_mode` | `0` | passMode sent to firmware (0 = normal) |
 | `dry_run` | `true` | Must match `zendure_setpoint.dry_run` |
