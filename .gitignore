@@ -5,3 +5,5 @@ __pycache__/
 .claude/
 .DS_Store
 .ai/
+zendure_mqtt_reader_state.json
+zendure_mqtt_reader_state.json.tmp

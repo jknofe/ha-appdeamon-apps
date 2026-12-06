@@ -64,3 +64,12 @@ zendure_hub_monitor:
   firmware_init:
     min_soc: 10                        # % - app multiplies ×10 before sending to Zendure
     pass_mode: 0                       # 0 = normal operation
+
+zendure_mqtt_reader:
+  module: ZendureMqttReader
+  class: ZendureMqttReader
+  # Subscribe only, via the AppDaemon MQTT plugin (namespace mqtt). dry_run:
+  # true = the 11 parity sensors go to sensor.zendure_mqtt_*_shadow next to
+  # the YAML MQTT sensors; false = they replace them. New pack/hub entities
+  # use their final ids in both modes. Default true when the key is absent.
+  dry_run: true
