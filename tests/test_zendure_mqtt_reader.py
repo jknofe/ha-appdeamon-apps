@@ -364,7 +364,8 @@ def test_seed_within_gap_even_when_the_field_itself_is_old(state_file):
 def test_gap_too_large_seeds_no_parity_but_hub_and_pack(state_file, dry_run):
     old_store(state_file, 31)
     app = make(state_file, {SOC: "60"}, dry_run=dry_run)
-    assert not [e for e, _, _ in app.sets if e.startswith("sensor.zendure_mqtt_")]
+    assert not [s for e, s, _ in app.sets
+                if e.startswith("sensor.zendure_mqtt_") and s != "unknown"]
     assert app.states["sensor.zendure_hub_min_soc"] == "20.0"
     assert app.states["sensor.zendure_pack_a_soh"] == "97.8"
     assert len(warnings(app)) == 1 and "31" in warnings(app)[0]
@@ -380,7 +381,7 @@ def test_gap_limit_is_configurable(state_file):
 def test_missing_or_implausible_message_time_does_not_seed(state_file, last):
     write_store(state_file, parity={"electriclevel": {"state": "77", "ts": 1000.0}}, **last)
     app = make(state_file, {SOC: "60"})
-    assert app.sets == []
+    assert app.sets == []                    # shadow: nothing cleared either
     assert len(warnings(app)) == 1
 
 
@@ -393,13 +394,33 @@ def test_stale_values_do_not_return_after_a_later_message(state_file):
     assert SOC + "_shadow" not in second.states
 
 
-def test_ha_restart_after_hub_silence_does_not_rewrite_parity(state_file):
+def test_live_gap_too_large_sets_every_parity_entity_to_unknown(state_file):
+    old_store(state_file, 31)
+    app = make(state_file, {SOC: "60"}, dry_run=False)
+    written = {e: (s, a) for e, s, a in app.sets if e.startswith("sensor.zendure_mqtt_")}
+    assert set(written) == {f"sensor.zendure_mqtt_{name}" for name in zr.PARITY}
+    assert {s for s, _ in written.values()} == {"unknown"}
+    for name in zr.PARITY:
+        assert written[f"sensor.zendure_mqtt_{name}"][1] == zr.parity_attributes(name, False)
+    # The next report replaces unknown as usual.
+    assert app.send({"properties": {"electricLevel": 60}}) == {SOC: "60"}
+
+
+def test_shadow_gap_too_large_writes_no_real_entity(state_file):
+    old_store(state_file, 31)
+    app = make(state_file, {SOC: "60"})
+    assert not [e for e, _, _ in app.sets if e.startswith("sensor.zendure_mqtt_")]
+    assert app.states == {SOC: "60", "sensor.zendure_hub_min_soc": "20.0",
+                          "sensor.zendure_pack_a_soh": "97.8"}
+
+
+def test_ha_restart_after_hub_silence_sets_parity_unknown(state_file):
     app = make(state_file, dry_run=False)
     app.send(msg(electricLevel=70))
     app.clock += 31 * 60
     app.sets.clear()
     app._on_ha_started("homeassistant_started", {})
-    assert not [e for e, _, _ in app.sets if e.startswith("sensor.zendure_mqtt_")]
+    assert {s for e, s, _ in app.sets if e.startswith("sensor.zendure_mqtt_")} == {"unknown"}
 
 
 def test_live_mode_does_not_refresh_from_its_own_entity(state_file):

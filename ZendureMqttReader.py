@@ -32,7 +32,7 @@ import appdaemon.plugins.hass.hassapi as hass
 
 # Bump before each deploy and grep the AppDaemon log for it to confirm the
 # new file actually landed on the host.
-VERSION = "2026-12-11-1"
+VERSION = "2026-12-11-2"
 
 # `+` matches the hub serial. The plugin only delivers what its client_topics
 # subscribe to; this filter just keeps foreign topics out of the decoder.
@@ -433,7 +433,8 @@ class ZendureMqttReader(hass.Hass):
         """Hold values from before the restart. The JSON file covers an HA
         restart that emptied the entities and everything the new entities need.
         A field's own age never expires it (the hub only sends changes), but
-        after too long without any hub message no parity value is seeded. In
+        after too long without any hub message no parity value is seeded, and
+        in live mode the parity entities are set to unknown. In
         shadow mode the real entity is the YAML sensor, which keeps updating,
         so it wins over the file; in live mode it is our own earlier write and
         proves nothing."""
@@ -448,6 +449,11 @@ class ZendureMqttReader(hass.Hass):
             # Drop them, or the next message would make them look recent again.
             self.store["parity"] = {}
             self._dirty_store = True
+            # Live: HA may still hold what the previous run wrote, and the
+            # control apps would read it as current.
+            if not self.dry_run:
+                for name in PARITY:
+                    self._write_parity(name, "unknown")
         for name in PARITY if fresh else ():
             real = self.get_state(f"sensor.zendure_mqtt_{name}") if self.dry_run else None
             if valid_parity_state(name, real):
