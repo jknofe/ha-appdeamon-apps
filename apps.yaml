@@ -69,4 +69,4 @@ zendure_mqtt_reader:
   # true = the 11 parity sensors go to sensor.zendure_mqtt_*_shadow next to
   # the YAML MQTT sensors; false = they replace them. New pack/hub entities
   # use their final ids in both modes. Default true when the key is absent.
-  dry_run: true
+  dry_run: false
