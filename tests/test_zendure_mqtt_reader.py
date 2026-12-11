@@ -312,6 +312,7 @@ def test_restart_seeds_shadow_from_real_sensors(state_file):
     # A restart must not blank SoC, or the setpoint app would force charge.
     real = {"sensor.zendure_mqtt_electriclevel": "93", "sensor.zendure_mqtt_packstate": "charging",
             "sensor.zendure_mqtt_bypass": "unknown", "sensor.zendure_mqtt_outputpackpower": "21"}
+    write_store(state_file, last_message_ts=1000.0)
     app = make(state_file, real)
     assert app.states["sensor.zendure_mqtt_electriclevel_shadow"] == "93"
     assert app.states["sensor.zendure_mqtt_packstate_shadow"] == "charging"
@@ -329,6 +330,102 @@ def test_restart_seeds_from_file_when_real_sensor_is_empty(state_file):
     second = make(state_file, {"sensor.zendure_mqtt_electriclevel": "unknown"})
     assert second.states["sensor.zendure_mqtt_electriclevel_shadow"] == "77"
     assert second.states["sensor.zendure_hub_min_soc"] == "20.0"
+
+
+def write_store(path, **store):
+    with open(path, "w") as f:
+        json.dump(store, f)
+
+
+def old_store(path, gap_min):
+    """State file whose last hub message is gap_min before the fake clock."""
+    write_store(path,
+                last_message_ts=1000.0 - gap_min * 60,
+                parity={"electriclevel": {"state": "77", "ts": -90000.0}},
+                hub={"minSoc": {"raw": 200, "ts": -90000.0}},
+                packs={"A": {"soh": {"raw": 978, "ts": -90000.0}}})
+
+
+SOC = "sensor.zendure_mqtt_electriclevel"
+
+
+def warnings(app):
+    return [m for level, m in app.logs if level == "WARNING"]
+
+
+def test_seed_within_gap_even_when_the_field_itself_is_old(state_file):
+    old_store(state_file, 29)
+    app = make(state_file)
+    assert app.states[SOC + "_shadow"] == "77"
+    assert warnings(app) == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_gap_too_large_seeds_no_parity_but_hub_and_pack(state_file, dry_run):
+    old_store(state_file, 31)
+    app = make(state_file, {SOC: "60"}, dry_run=dry_run)
+    assert not [e for e, _, _ in app.sets if e.startswith("sensor.zendure_mqtt_")]
+    assert app.states["sensor.zendure_hub_min_soc"] == "20.0"
+    assert app.states["sensor.zendure_pack_a_soh"] == "97.8"
+    assert len(warnings(app)) == 1 and "31" in warnings(app)[0]
+
+
+def test_gap_limit_is_configurable(state_file):
+    old_store(state_file, 31)
+    app = make(state_file, seed_max_gap_min=45)
+    assert app.states[SOC + "_shadow"] == "77"
+
+
+@pytest.mark.parametrize("last", [{}, {"last_message_ts": "soon"}, {"last_message_ts": 999999.0}])
+def test_missing_or_implausible_message_time_does_not_seed(state_file, last):
+    write_store(state_file, parity={"electriclevel": {"state": "77", "ts": 1000.0}}, **last)
+    app = make(state_file, {SOC: "60"})
+    assert app.sets == []
+    assert len(warnings(app)) == 1
+
+
+def test_stale_values_do_not_return_after_a_later_message(state_file):
+    old_store(state_file, 31)
+    first = make(state_file)
+    first.send({"timestamp": 5})
+    first._flush({})
+    second = make(state_file)
+    assert SOC + "_shadow" not in second.states
+
+
+def test_ha_restart_after_hub_silence_does_not_rewrite_parity(state_file):
+    app = make(state_file, dry_run=False)
+    app.send(msg(electricLevel=70))
+    app.clock += 31 * 60
+    app.sets.clear()
+    app._on_ha_started("homeassistant_started", {})
+    assert not [e for e, _, _ in app.sets if e.startswith("sensor.zendure_mqtt_")]
+
+
+def test_live_mode_does_not_refresh_from_its_own_entity(state_file):
+    old_store(state_file, 1)
+    app = make(state_file, {SOC: "60", "sensor.zendure_mqtt_solarpower1": "5"}, dry_run=False)
+    assert app.states[SOC] == "77"
+    assert app.store["parity"] == {"electriclevel": {"state": "77", "ts": -90000.0}}
+
+
+@pytest.mark.parametrize("payload", [{"timestamp": 5}, msg(electricLevel=1), {}])
+def test_every_message_updates_and_persists_last_message_time(state_file, payload):
+    app = make(state_file)
+    app.clock = 2000.0
+    app.send(payload)
+    app._flush({})
+    app.clock = 2060.0
+    app.send(payload)
+    app._flush({})
+    with open(state_file) as f:
+        assert load_store(f.read())["last_message_ts"] == 2060.0
+
+
+def test_unreadable_message_is_not_a_hub_message(state_file):
+    app = make(state_file)
+    app.send("garbage")
+    assert "last_message_ts" not in app.store
 
 
 def test_no_seed_source_writes_nothing_bogus(state_file):

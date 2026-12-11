@@ -16,7 +16,9 @@ apps own every write. The hub reports only changed values, so every value is
 held across messages: an absent field keeps its last value and is never
 turned into 0 or unknown. Rare fields (soh, maxTemp, firmware, ...) are
 persisted to a JSON file with the time they were last seen and re-set on start,
-so a restart or an HA core restart does not blank them.
+so a restart or an HA core restart does not blank them. Parity values are the
+exception: the control apps read them, so they are re-set only when the last
+hub message is recent (`seed_max_gap_min`).
 """
 import datetime
 import json
@@ -30,7 +32,7 @@ import appdaemon.plugins.hass.hassapi as hass
 
 # Bump before each deploy and grep the AppDaemon log for it to confirm the
 # new file actually landed on the host.
-VERSION = "2026-12-06-1"
+VERSION = "2026-12-11-1"
 
 # `+` matches the hub serial. The plugin only delivers what its client_topics
 # subscribe to; this filter just keeps foreign topics out of the decoder.
@@ -46,6 +48,9 @@ FULL_DUMP_MIN_PROPS = 15
 # last_seen attribute does not lie about a field the hub keeps confirming.
 REFRESH_SECONDS = 3600
 FLUSH_SECONDS = 30
+# The hub reports about once a minute. After a longer silence the held parity
+# values are too old to steer the setpoint.
+DEFAULT_SEED_MAX_GAP_MIN = 30
 
 PACK_STATES = {0: "idle", 1: "charging", 2: "discharging"}
 BYPASS_STATES = {0: "False", 1: "True"}   # capitalised: ZendureHubMonitor compares == "True"
@@ -359,7 +364,15 @@ def load_store(text):
     store = {}
     for key in empty:
         store[key] = data[key] if isinstance(data.get(key), dict) else {}
+    if is_number(data.get("last_message_ts")):
+        store["last_message_ts"] = data["last_message_ts"]
     return store
+
+
+def message_gap_minutes(store, now):
+    """Minutes since the last hub message in the store, None when unknown."""
+    last = store.get("last_message_ts")
+    return (now - last) / 60 if is_number(last) else None
 
 
 def iso_utc(epoch):
@@ -379,6 +392,7 @@ class ZendureMqttReader(hass.Hass):
         self.dry_run = bool(a.get("dry_run", True))
         self.topic_re = topic_regex(a.get("report_topic", DEFAULT_REPORT_TOPIC))
         self.state_file = a.get("state_file", DEFAULT_STATE_FILE)
+        self.seed_max_gap_min = float(a.get("seed_max_gap_min", DEFAULT_SEED_MAX_GAP_MIN))
 
         self._lock = threading.Lock()
         self._written = {}          # entity_id -> (state string, epoch written)
@@ -416,14 +430,26 @@ class ZendureMqttReader(hass.Hass):
             return load_store(None)
 
     def _seed(self):
-        """Hold values from before the restart. For the parity sensors the
-        current real entity wins (in shadow mode it is the YAML sensor, which
-        keeps updating); the JSON file covers an HA restart that emptied it
-        and everything the new entities need. Nothing is ever expired: old is
-        the normal state of a field that rarely changes."""
+        """Hold values from before the restart. The JSON file covers an HA
+        restart that emptied the entities and everything the new entities need.
+        A field's own age never expires it (the hub only sends changes), but
+        after too long without any hub message no parity value is seeded. In
+        shadow mode the real entity is the YAML sensor, which keeps updating,
+        so it wins over the file; in live mode it is our own earlier write and
+        proves nothing."""
         now = self._now()
-        for name in PARITY:
-            real = self.get_state(f"sensor.zendure_mqtt_{name}")
+        gap = message_gap_minutes(self.store, now)
+        # abs: a timestamp far in the future (clock jump) is no evidence either.
+        fresh = gap is not None and abs(gap) <= self.seed_max_gap_min
+        if not fresh:
+            shown = "unknown" if gap is None else f"{gap:.0f}"
+            self.log(f"parity values not seeded: minutes since last hub message: {shown} "
+                     f"(limit {self.seed_max_gap_min:g})", level="WARNING")
+            # Drop them, or the next message would make them look recent again.
+            self.store["parity"] = {}
+            self._dirty_store = True
+        for name in PARITY if fresh else ():
+            real = self.get_state(f"sensor.zendure_mqtt_{name}") if self.dry_run else None
             if valid_parity_state(name, real):
                 self.store["parity"][name] = {"state": str(real), "ts": now}
             held = self.store["parity"].get(name)
@@ -479,6 +505,8 @@ class ZendureMqttReader(hass.Hass):
             self.messages += 1
             self.last_message = now
             self._dirty_info = True
+            self.store["last_message_ts"] = now
+            self._dirty_store = True
             for name, state in decode_parity(payload).items():
                 self.store["parity"][name] = {"state": state, "ts": now}
                 self._write_parity(name, state)
