@@ -58,7 +58,7 @@ Conventions for changes in this repo. Solo dev, direct to `main`, no PRs.
 ```
 ha-appdeamon-apps/
 ├── apps.yaml                       # AppDaemon manifest
-├── PowerMeter.py / Hello.py        # existing
+├── PowerMeter.py                   # existing
 ├── ZendureSetpoint.py              # AppDaemon glue
 ├── ZendureHubMonitor.py          # AppDaemon glue
 ├── zendure_logic.py                # pure functions, no AppDaemon imports
