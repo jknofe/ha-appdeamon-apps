@@ -108,7 +108,7 @@ Runs daily (default 23:00). Compares each Homematic IP radiator thermostat's rea
 | `reading_includes_offset` | `true` | Whether the TRV reading already includes its offset (unconfirmed) |
 | `duty_cycle_entity`, `max_duty_cycle` | - / `50` | No write above this CCU duty cycle (%) or when unknown |
 | `season_start_month`, `season_end_month` | `10`, `4` | No write outside this month range |
-| `state_file` | `/app_configs/a0d7b954_appdaemon/heating_offset_state.json` | Per-day gap and active offset |
+| `state_file` | `/config/heating_offset_state.json` | Per-day gap and active offset (AppDaemon container path; on the host `/app_configs/a0d7b954_appdaemon/`) |
 | `rooms` | *(required)* | Per room: `climate`, `device_address`, `room_sensor`, `valve_sensor`, `rollback_offset` |
 
 Rollback: set `dry_run: true` and write each room's `rollback_offset` back to the TRV.

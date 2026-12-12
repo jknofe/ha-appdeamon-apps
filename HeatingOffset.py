@@ -28,9 +28,9 @@ from app_helpers import publish_succeeded
 
 
 # Bump before each deploy and grep the AppDaemon log for it.
-VERSION = "2026-12-12-1"
+VERSION = "2026-12-12-2"
 
-DEFAULT_STATE_FILE = "/app_configs/a0d7b954_appdaemon/heating_offset_state.json"
+DEFAULT_STATE_FILE = "/config/heating_offset_state.json"
 OFFSET_MIN = -3.5
 OFFSET_MAX = 3.5
 STEP_K = 0.5            # rounding grid of the TRV offset

@@ -84,7 +84,7 @@ heating_offset:
   max_duty_cycle: 50
   season_start_month: 10
   season_end_month: 4
-  state_file: /app_configs/a0d7b954_appdaemon/heating_offset_state.json
+  state_file: /config/heating_offset_state.json
   # rollback_offset = value on the TRV on 2026-12-12; write it back by hand to undo.
   rooms:
     schlafzimmer:
