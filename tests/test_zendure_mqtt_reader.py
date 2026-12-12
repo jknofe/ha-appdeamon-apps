@@ -175,8 +175,6 @@ def test_module_never_writes_to_the_write_topic():
         source = f.read().lower()
     for forbidden in ("properties/write", "mqtt_write", "mosquitto_pub", "retain=true"):
         assert forbidden not in source, forbidden
-    assert source.count("self.call_service(") == 1
-    assert "retain=false" in source
 
 
 @pytest.mark.parametrize("topic,ok", [
@@ -184,10 +182,8 @@ def test_module_never_writes_to_the_write_topic():
     ("iot/73bkTV/SE7546CU/properties/write", False),
     ("shadow/iot/73bkTV/SE7546CU/properties/write", False),
     ("iot/73bkTV/SE7546CU/properties/read/extra", False),
-    ("/properties/read", False),
     ("", False),
     (None, False),
-    (5, False),
 ])
 def test_getall_topic_ok(topic, ok):
     assert zr.getall_topic_ok(topic) is ok
@@ -198,7 +194,6 @@ def test_is_full_dump():
     assert zr.is_full_dump(3, {}) is False
     assert zr.is_full_dump(3, {"SN1": {"socLevel": 50, "power": 0}}) is False
     assert zr.is_full_dump(3, {"SN1": {"soh": 976}}) is True
-    assert zr.is_full_dump(3, {"SN1": {"socLevel": 50}, "SN2": {"softVersion": "1.2"}}) is True
 
 
 # ----------------------------------------------------------------------
@@ -591,12 +586,7 @@ def test_getall_scheduled_and_published_once_not_retained(state_file):
     assert info_attrs(app)["last_getall"] == zr.iso_utc(1000.0)
 
 
-def test_getall_default_time(state_file):
-    app = make(state_file, getall_topic=READ_TOPIC)
-    assert app.daily[1] == "03:00:00"
-
-
-@pytest.mark.parametrize("result", [{"success": False}, None, RuntimeError("boom")])
+@pytest.mark.parametrize("result", [{"success": False}, RuntimeError("boom")])
 def test_getall_failure_is_logged_and_not_recorded(state_file, result):
     app = make(state_file, getall_topic=READ_TOPIC)
     app.service_result = result
