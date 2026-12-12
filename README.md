@@ -92,6 +92,29 @@ If any sensor in `sensors` is unavailable, the tick is skipped silently - no sta
 
 ---
 
+### HeatingOffset
+
+Runs daily (default 23:00). Compares each Homematic IP radiator thermostat's reading with a room sensor while its valve was open, and moves the TRV `TEMPERATURE_OFFSET` by at most 0.5 K per day (0.5 K grid, clamp -3.5..3.5, no change below 0.5 K difference) so its valve controller regulates on the room temperature. The target is minus the median of the last 7 daily gaps; the offset active on each day is kept in a JSON state file, so a gap measured under a changed offset is not corrected twice.
+
+**Sensors written**
+- `sensor.heating_offset_<room>` (`_shadow` in dry run) - proposed offset (K); attributes: current offset, daily and raw gaps, 7-day target for both formulas, decision reason
+
+**How to configure** (`apps.yaml` -> `heating_offset`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dry_run` | `true` | `true` never calls the service; `false` writes via `homematicip_local.put_paramset` |
+| `run_time` | `"23:00:00"` | Daily run |
+| `reading_includes_offset` | `true` | Whether the TRV reading already includes its offset (unconfirmed) |
+| `duty_cycle_entity`, `max_duty_cycle` | - / `50` | No write above this CCU duty cycle (%) or when unknown |
+| `season_start_month`, `season_end_month` | `10`, `4` | No write outside this month range |
+| `state_file` | `/app_configs/a0d7b954_appdaemon/heating_offset_state.json` | Per-day gap and active offset |
+| `rooms` | *(required)* | Per room: `climate`, `device_address`, `room_sensor`, `valve_sensor`, `rollback_offset` |
+
+Rollback: set `dry_run: true` and write each room's `rollback_offset` back to the TRV.
+
+---
+
 ## Physical energy flow
 
 ```mermaid

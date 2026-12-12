@@ -70,3 +70,44 @@ zendure_mqtt_reader:
   # the YAML MQTT sensors; false = they replace them. New pack/hub entities
   # use their final ids in both modes. Default true when the key is absent.
   dry_run: false
+
+heating_offset:
+  module: HeatingOffset
+  class: HeatingOffset
+  # Once a day, adapts the TRV TEMPERATURE_OFFSET so the valve controller
+  # regulates on the room sensor. dry_run true (default when absent) writes
+  # only sensor.heating_offset_<room>_shadow and never calls the service.
+  dry_run: true
+  run_time: "23:00:00"
+  reading_includes_offset: true        # unconfirmed; both targets are logged as attributes
+  duty_cycle_entity: sensor.rpi_rf_mod_001f5a4993d1d1_duty_cycle_level
+  max_duty_cycle: 50
+  season_start_month: 10
+  season_end_month: 4
+  state_file: /app_configs/a0d7b954_appdaemon/heating_offset_state.json
+  # rollback_offset = value on the TRV on 2026-12-12; write it back by hand to undo.
+  rooms:
+    schlafzimmer:
+      climate: climate.hmip_etrv_2_schlafzimmer
+      device_address: "000A1D899819B2"
+      room_sensor: sensor.ewelink_th01_schlafzimmer_e6611f25_temperature
+      valve_sensor: sensor.hmip_etrv_2_schlafzimmer_valve_opening_degree
+      rollback_offset: 0.0
+    wohnzimmer:
+      climate: climate.hmip_etrv_2_wohnzimmer
+      device_address: "000A1D89981933"
+      room_sensor: sensor.ewelink_th1_wohnzimmer_b1d02025_temperature
+      valve_sensor: sensor.hmip_etrv_2_wohnzimmer_valve_opening_degree
+      rollback_offset: 0.5
+    samuel:
+      climate: climate.hmip_etrv_2_samuel
+      device_address: "000A1D89981783"
+      room_sensor: sensor.sonoff_snzb_02d_sammy_temperature
+      valve_sensor: sensor.hmip_etrv_2_samuel_valve_opening_degree
+      rollback_offset: 0.0
+    eli:
+      climate: climate.hmip_etrv_b_2_r4m_00399f29a19f56
+      device_address: "00399F29A19F56"
+      room_sensor: sensor.ewelink_th01_temperature
+      valve_sensor: sensor.hmip_etrv_b_2_r4m_00399f29a19f56_valve_opening_degree
+      rollback_offset: 0.0
