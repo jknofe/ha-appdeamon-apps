@@ -65,11 +65,16 @@ zendure_hub_monitor:
 zendure_mqtt_reader:
   module: ZendureMqttReader
   class: ZendureMqttReader
-  # Subscribe only, via the AppDaemon MQTT plugin (namespace mqtt). dry_run:
+  # Subscribes via the AppDaemon MQTT plugin (namespace mqtt). dry_run:
   # true = the 11 parity sensors go to sensor.zendure_mqtt_*_shadow next to
   # the YAML MQTT sensors; false = they replace them. New pack/hub entities
   # use their final ids in both modes. Default true when the key is absent.
   dry_run: false
+  # Once a day a fixed getAll read request makes the hub send a full report, so
+  # rare fields (soh, softVersion, maxTemp) stay current. Must end in
+  # /properties/read (never the write topic); absent = no request. Local time.
+  getall_topic: "iot/73bkTV/SE7546CU/properties/read"
+  getall_time: "03:00:00"
 
 heating_offset:
   module: HeatingOffset

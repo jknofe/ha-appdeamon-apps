@@ -1,4 +1,4 @@
-"""Zendure SolarFlow telemetry reader (subscribe only).
+"""Zendure SolarFlow telemetry reader (subscribe, plus one daily getAll request).
 
 Decodes the hub's report topic from the AppDaemon MQTT plugin (namespace
 `mqtt`) into HA sensors:
@@ -11,8 +11,10 @@ Decodes the hub's report topic from the AppDaemon MQTT plugin (namespace
      sensors keyed by serial (`sensor.zendure_pack_<sn>_*`), hub config
      (`sensor.zendure_hub_*`) and `sensor.zendure_report_info`.
 
-This app only reads. It never writes to the broker or to the hub; the control
-apps own every write. The hub reports only changed values, so every value is
+The only thing this app publishes is a fixed `getAll` read request, once a day
+(`getall_topic`, `getall_time`), so rare fields stay current. The topic must end
+in `/properties/read`; it never publishes to a write topic, the control apps own
+every write. The hub reports only changed values, so every value is
 held across messages: an absent field keeps its last value and is never
 turned into 0 or unknown. Rare fields (soh, maxTemp, firmware, ...) are
 persisted to a JSON file with the time they were last seen and re-set on start,
@@ -29,10 +31,12 @@ import time
 
 import appdaemon.plugins.hass.hassapi as hass
 
+from app_helpers import publish_succeeded
+
 
 # Bump before each deploy and grep the AppDaemon log for it to confirm the
 # new file actually landed on the host.
-VERSION = "2026-12-11-2"
+VERSION = "2026-12-12-1"
 
 # `+` matches the hub serial. The plugin only delivers what its client_topics
 # subscribe to; this filter just keeps foreign topics out of the decoder.
@@ -44,6 +48,10 @@ DEFAULT_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 REMAIN_TIME_UNKNOWN = 59940
 # A message with at least this many properties is treated as a full dump.
 FULL_DUMP_MIN_PROPS = 15
+# Fixed read request: the hub answers with a full report on the report topic.
+GETALL_PAYLOAD = '{"properties": ["getAll"]}'
+GETALL_TOPIC_SUFFIX = "/properties/read"
+DEFAULT_GETALL_TIME = "03:00:00"
 # An unchanged value of a new entity is still re-written this often so its
 # last_seen attribute does not lie about a field the hub keeps confirming.
 REFRESH_SECONDS = 3600
@@ -352,6 +360,22 @@ def extract_new(payload):
     return hub, packs, unhandled, len(props)
 
 
+def getall_topic_ok(topic):
+    """Is this a topic the getAll request may be published to? Only a read
+    topic: the write topic commands a real battery and inverter."""
+    return (isinstance(topic, str)
+            and topic.endswith(GETALL_TOPIC_SUFFIX)
+            and len(topic) > len(GETALL_TOPIC_SUFFIX))
+
+
+def is_full_dump(n_props, packs):
+    """A full report: many top-level properties, or a pack entry carrying a
+    rare field (a getAll answer can have few top-level properties)."""
+    if n_props >= FULL_DUMP_MIN_PROPS:
+        return True
+    return any("soh" in fields or "softVersion" in fields for fields in packs.values())
+
+
 def load_store(text):
     """Persisted store from file text; anything unusable gives an empty one."""
     empty = {"parity": {}, "hub": {}, "packs": {}}
@@ -403,6 +427,7 @@ class ZendureMqttReader(hass.Hass):
         self.parse_errors = 0
         self.last_message = None    # epoch
         self.last_dump = None       # epoch
+        self.last_getall = None     # epoch of the last request sent
         self.unhandled = set()
 
         self._seed()
@@ -411,6 +436,15 @@ class ZendureMqttReader(hass.Hass):
         # running; write everything held again once HA is back.
         self.listen_event(self._on_ha_started, "homeassistant_started")
         self.run_every(self._flush, f"now+{FLUSH_SECONDS}", FLUSH_SECONDS)
+
+        # Off unless configured; a topic that is not a read topic disables it.
+        self.getall_topic = a.get("getall_topic")
+        if self.getall_topic is not None and not getall_topic_ok(self.getall_topic):
+            self.log(f"getall_topic {self.getall_topic!r} does not end in "
+                     f"{GETALL_TOPIC_SUFFIX}: getAll request disabled", level="ERROR")
+            self.getall_topic = None
+        if self.getall_topic:
+            self.run_daily(self._request_getall, str(a.get("getall_time", DEFAULT_GETALL_TIME)))
 
         mode = "shadow" if self.dry_run else "live"
         self.log(f"ZendureMqttReader started (version: {VERSION}, mode: {mode})")
@@ -517,7 +551,7 @@ class ZendureMqttReader(hass.Hass):
                 self.store["parity"][name] = {"state": state, "ts": now}
                 self._write_parity(name, state)
             hub, packs, unhandled, n_props = extract_new(payload)
-            if n_props >= FULL_DUMP_MIN_PROPS:
+            if is_full_dump(n_props, packs):
                 self.last_dump = now
             self.unhandled |= unhandled
             for field, raw in hub.items():
@@ -565,6 +599,30 @@ class ZendureMqttReader(hass.Hass):
         self._written[entity] = (state, now)
 
     # ------------------------------------------------------------------
+    # Daily getAll request
+    # ------------------------------------------------------------------
+
+    def _request_getall(self, kwargs):
+        """Ask the hub for a full report. A read request, so it is sent in
+        dry_run too. Retain stays False: a retained request would be replayed
+        to the hub on every reconnect."""
+        try:
+            if not getall_topic_ok(self.getall_topic):     # belt and braces
+                self.log("getAll request refused: not a read topic", level="ERROR")
+                return
+            result = self.call_service("mqtt/publish", topic=self.getall_topic,
+                                       payload=GETALL_PAYLOAD, retain=False, qos=0)
+            if not publish_succeeded(result):
+                self.log("getAll request not delivered", level="WARNING")
+                return
+            with self._lock:
+                self.last_getall = self._now()
+                self._dirty_info = True
+            self.log("getAll request sent")
+        except Exception as e:
+            self.log(f"getAll request failed: {e!r}", level="ERROR")
+
+    # ------------------------------------------------------------------
     # Periodic: report info sensor + persistence
     # ------------------------------------------------------------------
 
@@ -593,6 +651,8 @@ class ZendureMqttReader(hass.Hass):
         }
         if self.last_dump:
             attrs["last_full_dump"] = iso_utc(self.last_dump)
+        if self.last_getall:
+            attrs["last_getall"] = iso_utc(self.last_getall)
         state = iso_utc(self.last_message) if self.last_message else "unknown"
         self.set_state("sensor.zendure_report_info", state=state, attributes=attrs)
 

@@ -168,12 +168,37 @@ def test_load_store_tolerates_damage():
     assert load_store('{"hub": 5}') == empty
 
 
-def test_module_never_writes_to_the_broker():
-    # Subscribe only: the write topic commands a real battery and inverter.
+def test_module_never_writes_to_the_write_topic():
+    # The write topic commands a real battery and inverter. The only publish
+    # is the getAll read request, which is not retained.
     with open(zr.__file__, encoding="utf-8") as f:
         source = f.read().lower()
-    for forbidden in ("publish", "call_service", "mqtt/", "mqtt_write", "mosquitto_pub"):
+    for forbidden in ("properties/write", "mqtt_write", "mosquitto_pub", "retain=true"):
         assert forbidden not in source, forbidden
+    assert source.count("self.call_service(") == 1
+    assert "retain=false" in source
+
+
+@pytest.mark.parametrize("topic,ok", [
+    ("iot/73bkTV/SE7546CU/properties/read", True),
+    ("iot/73bkTV/SE7546CU/properties/write", False),
+    ("shadow/iot/73bkTV/SE7546CU/properties/write", False),
+    ("iot/73bkTV/SE7546CU/properties/read/extra", False),
+    ("/properties/read", False),
+    ("", False),
+    (None, False),
+    (5, False),
+])
+def test_getall_topic_ok(topic, ok):
+    assert zr.getall_topic_ok(topic) is ok
+
+
+def test_is_full_dump():
+    assert zr.is_full_dump(zr.FULL_DUMP_MIN_PROPS, {}) is True
+    assert zr.is_full_dump(3, {}) is False
+    assert zr.is_full_dump(3, {"SN1": {"socLevel": 50, "power": 0}}) is False
+    assert zr.is_full_dump(3, {"SN1": {"soh": 976}}) is True
+    assert zr.is_full_dump(3, {"SN1": {"socLevel": 50}, "SN2": {"softVersion": "1.2"}}) is True
 
 
 # ----------------------------------------------------------------------
@@ -187,6 +212,9 @@ class FakeReader(ZendureMqttReader):
         self.sets = []
         self.logs = []
         self.events = []
+        self.calls = []
+        self.daily = None
+        self.service_result = {"success": True}
         self.clock = clock
 
     def get_state(self, entity_id, **kw):
@@ -201,6 +229,15 @@ class FakeReader(ZendureMqttReader):
 
     def run_every(self, cb, start, interval, **kw):
         pass
+
+    def run_daily(self, cb, start, **kw):
+        self.daily = (cb, start)
+
+    def call_service(self, service, **kw):
+        self.calls.append((service, kw))
+        if isinstance(self.service_result, Exception):
+            raise self.service_result
+        return self.service_result
 
     def log(self, msg, level="INFO"):
         self.logs.append((level, msg))
@@ -522,6 +559,56 @@ def test_ha_started_rewrites_everything_held(state_file):
     app._on_ha_started("homeassistant_started", {})
     written = {e for e, _, _ in app.sets}
     assert {"sensor.zendure_mqtt_electriclevel_shadow", "sensor.zendure_hub_min_soc"} <= written
+
+
+READ_TOPIC = "iot/73bkTV/SE7546CU/properties/read"
+
+
+def info_attrs(app):
+    app._flush({})
+    return [a for e, _, a in app.sets if e == "sensor.zendure_report_info"][-1]
+
+
+def test_getall_disabled_without_topic(state_file):
+    app = make(state_file)
+    assert app.daily is None and app.getall_topic is None
+
+
+def test_getall_refused_for_a_write_topic(state_file):
+    app = make(state_file, getall_topic="iot/73bkTV/SE7546CU/properties/write")
+    assert app.daily is None and app.getall_topic is None
+    assert any(lvl == "ERROR" for lvl, _ in app.logs)
+    app._request_getall({})
+    assert app.calls == []
+
+
+def test_getall_scheduled_and_published_once_not_retained(state_file):
+    app = make(state_file, getall_topic=READ_TOPIC, getall_time="03:30:00")
+    assert app.daily == (app._request_getall, "03:30:00")
+    app._request_getall({})
+    assert app.calls == [("mqtt/publish", {"topic": READ_TOPIC, "payload": '{"properties": ["getAll"]}',
+                                           "retain": False, "qos": 0})]
+    assert info_attrs(app)["last_getall"] == zr.iso_utc(1000.0)
+
+
+def test_getall_default_time(state_file):
+    app = make(state_file, getall_topic=READ_TOPIC)
+    assert app.daily[1] == "03:00:00"
+
+
+@pytest.mark.parametrize("result", [{"success": False}, None, RuntimeError("boom")])
+def test_getall_failure_is_logged_and_not_recorded(state_file, result):
+    app = make(state_file, getall_topic=READ_TOPIC)
+    app.service_result = result
+    app._request_getall({})        # must not raise
+    assert "last_getall" not in info_attrs(app)
+    assert any(lvl in ("WARNING", "ERROR") for lvl, _ in app.logs)
+
+
+def test_pack_soh_message_counts_as_full_dump(state_file):
+    app = make(state_file)
+    app.send({"properties": {"minSoc": 100}, "packData": [{"sn": "SN1", "soh": 976}]})
+    assert info_attrs(app)["last_full_dump"] == zr.iso_utc(1000.0)
 
 
 def test_report_info_sensor_and_state_file(state_file):
