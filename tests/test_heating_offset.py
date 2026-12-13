@@ -208,7 +208,7 @@ def test_dry_run_never_calls_service(tmp_path):
     app._run()
     assert app.calls == []
     state, attrs = app.states["sensor.heating_offset_wohn_shadow"]
-    assert state == -0.5 and attrs["write"] is True and attrs["written"] is False
+    assert state == "-0.5" and attrs["write"] is True and attrs["written"] is False
     assert attrs["target_7d"] == -2.0
     assert (tmp_path / "state.json").exists()
 
@@ -243,3 +243,11 @@ def test_stored_offsets_are_kept_and_today_uses_live_offset(tmp_path):
     assert saved["2026-12-12"] == {"gap": 2.0, "offset": 0.0}   # live offset, measured 22 - 20
     # median raw gap 1.2 (a seeded/overwritten offset would give 1.7)
     assert app.states["sensor.heating_offset_wohn_shadow"][1]["target_7d"] == -1.2
+
+
+def test_zero_offset_is_published_as_a_string(tmp_path):
+    app = FakeApp(True, tmp_path)
+    app._publish("wohn", 0.0, {})
+    app._publish("eli", None, {})
+    assert app.states["sensor.heating_offset_wohn_shadow"][0] == "0.0"
+    assert app.states["sensor.heating_offset_eli_shadow"][0] == "unknown"

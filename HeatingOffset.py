@@ -28,7 +28,7 @@ from app_helpers import publish_succeeded
 
 
 # Bump before each deploy and grep the AppDaemon log for it.
-VERSION = "2026-12-12-2"
+VERSION = "2026-12-13-1"
 
 DEFAULT_STATE_FILE = "/config/heating_offset_state.json"
 OFFSET_MIN = -3.5
@@ -348,5 +348,7 @@ class HeatingOffset(hass.Hass):
         attrs = dict(attributes)
         attrs["friendly_name"] = f"Heating offset {room}" + (" (shadow)" if self.dry_run else "")
         attrs["unit_of_measurement"] = "K"
+        # A string: AppDaemon drops a falsy state (0.0), and HA rejects the
+        # POST without one (400), so a 0.0 proposal never reached HA.
         self.set_state(f"sensor.heating_offset_{room}{suffix}",
-                       state="unknown" if state is None else state, attributes=attrs)
+                       state="unknown" if state is None else f"{state:.1f}", attributes=attrs)
