@@ -87,6 +87,11 @@ heating_offset:
   reading_includes_offset: true        # unconfirmed; both targets are logged as attributes
   duty_cycle_entity: sensor.rpi_rf_mod_001f5a4993d1d1_duty_cycle_level
   max_duty_cycle: 50
+  # A sample counts as heating when the valve was open within the previous N
+  # minutes (default 60; 0 = only at that instant).
+  valve_lag_min: 60
+  # Optional, logging only (per day: outdoor mean, valve share) for a later refit.
+  outdoor_sensor: sensor.ewelink_th01_balkon_temperature
   season_start_month: 10
   season_end_month: 4
   state_file: /config/heating_offset_state.json

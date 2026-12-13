@@ -6,6 +6,7 @@ import pytest
 from HeatingOffset import (
     HeatingOffset,
     daily_gap,
+    day_stats,
     decide,
     guard_reason,
     history_points,
@@ -16,6 +17,7 @@ from HeatingOffset import (
     record_day,
     season_active,
     target_offset,
+    valve_open_within,
     value_at,
 )
 
@@ -56,6 +58,36 @@ def test_paired_gaps_only_open_valve_and_available():
     # grid 300: closed at 0 and 300, open at 600 and 900, room unavailable from 1000
     assert paired_gaps(trv, room, valve, 0, 1500, grid=300) == [2.0, 2.0]
     assert paired_gaps(trv, room, valve, 1000, 1200, grid=300) == []
+
+
+def test_paired_gaps_valve_lag():
+    trv = [(0, 22.0)]
+    room = [(0, 20.0)]
+    valve = [(0, 10.0), (600, 0.0)]     # open until 600, closed after
+    # grid 300 over [0, 6000): closed from 600; lag 3600 keeps samples to 4200
+    assert len(paired_gaps(trv, room, valve, 0, 6000, grid=300, lag=0)) == 2
+    lagged = paired_gaps(trv, room, valve, 0, 6000, grid=300, lag=3600)
+    assert len(lagged) == 14            # t = 0..3900, closed at 600 + 3600 = 4200
+    # 30 min after closing counts with lag 60 min, not with lag 0; 90 min after not
+    assert paired_gaps(trv, room, valve, 2400, 2401, lag=3600) == [2.0]
+    assert paired_gaps(trv, room, valve, 2400, 2401, lag=0) == []
+    assert paired_gaps(trv, room, valve, 6000, 6001, lag=3600) == []
+
+
+def test_valve_lag_sees_a_pulse_between_grid_points():
+    valve = [(0, 0.0), (1000, 5.0), (1100, 0.0)]
+    assert valve_open_within(valve, 1500, lag=600)
+    assert not valve_open_within(valve, 1500, lag=0)
+    assert not valve_open_within(valve, 2000, lag=600)
+
+
+def test_day_stats():
+    valve = [(0, 0.0), (600, 10.0)]
+    outdoor = [(0, 4.0), (600, 6.0)]
+    # grid 300 over [0, 1200): valve open at 600, 900; outdoor 4, 4, 6, 6
+    assert day_stats(valve, outdoor, 0, 1200, grid=300) == (5.0, 0.5)
+    assert day_stats(valve, [], 0, 1200, grid=300) == (None, 0.5)
+    assert day_stats(valve, outdoor, 0, 0) == (None, None)
 
 
 def test_daily_gap_min_samples():
@@ -151,8 +183,10 @@ def test_decide_guard_blocks_write_but_keeps_targets():
 class FakeApp(HeatingOffset):
     """HeatingOffset with the AppDaemon surface replaced by recorders."""
 
-    def __init__(self, dry_run, tmp_path, month=12, duty="5"):
+    def __init__(self, dry_run, tmp_path, month=12, duty="5", outdoor=None):
         self.dry_run = dry_run
+        self.valve_lag = 3600.0
+        self.outdoor_entity = outdoor
         self.includes_offset = True
         self.state_file = str(tmp_path / "state.json")
         self.duty_entity = "sensor.duty"
@@ -182,7 +216,8 @@ class FakeApp(HeatingOffset):
 
     def get_history(self, entity_id, start_time, end_time):
         start = start_time.timestamp()
-        values = {"climate.wohn": 22.0, "sensor.room": 20.0, "sensor.valve": 20.0}
+        values = {"climate.wohn": 22.0, "sensor.room": 20.0, "sensor.valve": 20.0,
+                  "sensor.out": 5.0}
         out = []
         for i in range(int((end_time.timestamp() - start) // 1800) + 1):
             stamp = datetime.datetime.fromtimestamp(start + i * 1800, datetime.timezone.utc)
@@ -243,6 +278,28 @@ def test_stored_offsets_are_kept_and_today_uses_live_offset(tmp_path):
     assert saved["2026-12-12"] == {"gap": 2.0, "offset": 0.0}   # live offset, measured 22 - 20
     # median raw gap 1.2 (a seeded/overwritten offset would give 1.7)
     assert app.states["sensor.heating_offset_wohn_shadow"][1]["target_7d"] == -1.2
+
+
+def test_outdoor_and_valve_share_recorded_and_published(tmp_path):
+    import json
+    app = FakeApp(True, tmp_path, outdoor="sensor.out")
+    app._run()
+    saved = json.loads((tmp_path / "state.json").read_text())["wohn"]["2026-12-12"]
+    assert saved == {"gap": 2.0, "offset": 0.0, "outdoor": 5.0, "valve_share": 1.0}
+    attrs = app.states["sensor.heating_offset_wohn_shadow"][1]
+    assert attrs["daily_outdoor"]["2026-12-12"] == 5.0
+    assert attrs["daily_valve_share"]["2026-12-12"] == 1.0
+
+
+def test_old_state_without_new_keys_loads(tmp_path):
+    import json
+    past = {f"2026-12-{d:02d}": {"gap": 1.7, "offset": 0.5} for d in range(6, 12)}
+    (tmp_path / "state.json").write_text(json.dumps({"wohn": past}))
+    app = FakeApp(True, tmp_path, outdoor="sensor.out")
+    app._run()
+    attrs = app.states["sensor.heating_offset_wohn_shadow"][1]
+    assert attrs["target_7d"] == -1.2
+    assert attrs["daily_outdoor"] == {"2026-12-12": 5.0}
 
 
 def test_zero_offset_is_published_as_a_string(tmp_path):

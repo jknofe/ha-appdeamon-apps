@@ -13,6 +13,11 @@ that is used. A per-day record of the offset that was active is kept in a JSON
 file, because the history does not hold it (the attribute is unrecorded) and a
 gap measured under a changed offset would otherwise be corrected twice.
 
+A sample counts as heating when the valve was open at any time in the previous
+`valve_lag_min` minutes (default 60, 0 = only the instant), because the TRV
+still reads warm after the valve closes. `outdoor_sensor` (optional) is only
+logged per day (`outdoor`, `valve_share`) for a later refit.
+
 dry_run (default true) writes only `sensor.heating_offset_<room>_shadow` and
 never calls the service.
 """
@@ -28,7 +33,7 @@ from app_helpers import publish_succeeded
 
 
 # Bump before each deploy and grep the AppDaemon log for it.
-VERSION = "2026-12-13-1"
+VERSION = "2026-12-13-2"
 
 DEFAULT_STATE_FILE = "/config/heating_offset_state.json"
 OFFSET_MIN = -3.5
@@ -42,6 +47,8 @@ GRID_SECONDS = 300      # pairing grid: one sample per 5 min
 MIN_SAMPLES = 12        # heating samples (1 h) for a usable day
 MIN_DAYS = 3            # usable days for a 7-day target
 MAX_DUTY_CYCLE = 50.0
+OPEN_THRESHOLD = 0      # valve level above this counts as open
+DEFAULT_VALVE_LAG_MIN = 60
 
 
 # ---------------------------------------------------------------------------
@@ -87,19 +94,52 @@ def value_at(points, t):
     return last
 
 
-def paired_gaps(trv, room, valve, start, end, grid=GRID_SECONDS):
+def valve_open_within(valve, t, lag=0, threshold=OPEN_THRESHOLD):
+    """True when the valve was open (> threshold) at t or at any time in
+    [t - lag, t]. The TRV keeps reading warm for a while after the valve
+    closes, so the gap is still a heating gap then."""
+    if (value_at(valve, t) or 0) > threshold:
+        return True
+    if lag <= 0:
+        return False
+    if (value_at(valve, t - lag) or 0) > threshold:
+        return True
+    return any(t - lag <= ts <= t and v is not None and v > threshold
+               for ts, v in valve)
+
+
+def paired_gaps(trv, room, valve, start, end, grid=GRID_SECONDS, lag=0):
     """TRV minus room temperature on a time grid over [start, end), only where
-    the valve was open (> 0) and all three readings are available."""
+    the valve was open (see valve_open_within) and the TRV and room readings
+    are available."""
     gaps = []
     t = start
     while t < end:
         t_trv = value_at(trv, t)
         t_room = value_at(room, t)
-        t_valve = value_at(valve, t)
-        if None not in (t_trv, t_room, t_valve) and t_valve > 0:
+        if None not in (t_trv, t_room) and valve_open_within(valve, t, lag):
             gaps.append(t_trv - t_room)
         t += grid
     return gaps
+
+
+def day_stats(valve, outdoor, start, end, grid=GRID_SECONDS):
+    """(outdoor mean, valve share) over [start, end) on the grid, for a later
+    refit only. Mean is None without outdoor data; share counts the raw
+    instant (no lag) and is None for an empty span."""
+    temps, open_count, total = [], 0, 0
+    t = start
+    while t < end:
+        total += 1
+        if valve_open_within(valve, t):
+            open_count += 1
+        v = value_at(outdoor, t) if outdoor else None
+        if v is not None:
+            temps.append(v)
+        t += grid
+    mean = round(sum(temps) / len(temps), 1) if temps else None
+    share = round(open_count / total, 2) if total else None
+    return mean, share
 
 
 def daily_gap(gaps, min_samples=MIN_SAMPLES):
@@ -162,8 +202,9 @@ def guard_reason(duty_cycle, month, climate_state, max_duty=MAX_DUTY_CYCLE,
 
 
 def load_state(text):
-    """{room: {date: {"gap": float|None, "offset": float}}}; empty on any
-    problem so a broken file only costs the conservative reseed."""
+    """{room: {date: {"gap": float|None, "offset": float, optional "outdoor",
+    "valve_share"}}}; empty on any problem so a broken file only costs the
+    conservative reseed."""
     try:
         data = json.loads(text)
     except (TypeError, ValueError):
@@ -171,9 +212,14 @@ def load_state(text):
     return data if isinstance(data, dict) else {}
 
 
-def record_day(state, room, date, gap, offset, keep=KEEP_DAYS):
+def record_day(state, room, date, gap, offset, keep=KEEP_DAYS, outdoor=None,
+               valve_share=None):
     days = state.setdefault(room, {})
     days[date] = {"gap": gap, "offset": offset}
+    if outdoor is not None:
+        days[date]["outdoor"] = outdoor
+    if valve_share is not None:
+        days[date]["valve_share"] = valve_share
     for old in sorted(days)[:-keep]:
         del days[old]
 
@@ -220,6 +266,8 @@ class HeatingOffset(hass.Hass):
         self.rooms = a.get("rooms", {})
         self.includes_offset = bool(a.get("reading_includes_offset", True))
         self.state_file = a.get("state_file", DEFAULT_STATE_FILE)
+        self.valve_lag = float(a.get("valve_lag_min", DEFAULT_VALVE_LAG_MIN)) * 60
+        self.outdoor_entity = a.get("outdoor_sensor")
         self.duty_entity = a.get("duty_cycle_entity")
         self.max_duty = float(a.get("max_duty_cycle", MAX_DUTY_CYCLE))
         self.season = (int(a.get("season_start_month", 10)),
@@ -295,6 +343,8 @@ class HeatingOffset(hass.Hass):
         trv = self._history(climate, start, now, "current_temperature")
         room_t = self._history(cfg["room_sensor"], start, now)
         valve = self._history(cfg["valve_sensor"], start, now)
+        outdoor = (self._history(self.outdoor_entity, start, now)
+                   if self.outdoor_entity else [])
         for day, date in zip(days, dates):
             # Days missing from the file are seeded with the live offset (the
             # smallest possible change); today always has the offset that is on
@@ -302,10 +352,14 @@ class HeatingOffset(hass.Hass):
             if date in state.get(room, {}) and day != days[-1]:
                 continue
             end = min(day + datetime.timedelta(days=1), now)
-            gap = daily_gap(paired_gaps(trv, room_t, valve, day.timestamp(), end.timestamp()))
+            gap = daily_gap(paired_gaps(trv, room_t, valve, day.timestamp(),
+                                        end.timestamp(), lag=self.valve_lag))
             if date not in state.get(room, {}):
                 self.log(f"HeatingOffset {room}: seeding {date} with offset {current}")
-            record_day(state, room, date, gap, current)
+            mean, share = day_stats(valve, outdoor, day.timestamp(), end.timestamp())
+            record_day(state, room, date, gap, current,
+                       outdoor=mean if self.outdoor_entity else None,
+                       valve_share=share if self.outdoor_entity else None)
 
         d = decide(state, room, self.includes_offset, current, dates, guard)
         written = False
@@ -313,7 +367,12 @@ class HeatingOffset(hass.Hass):
             written = self._write(cfg, d["proposed"])
             d["reason"] = "written" if written else "write failed"
         state_value = d["proposed"] if d["proposed"] is not None else current
-        gaps = {date: v["gap"] for date, v in state.get(room, {}).items()}
+        days_state = state.get(room, {})
+        gaps = {date: v["gap"] for date, v in days_state.items()}
+        daily_outdoor = {date: v["outdoor"] for date, v in days_state.items()
+                         if "outdoor" in v}
+        daily_valve_share = {date: v["valve_share"] for date, v in days_state.items()
+                             if "valve_share" in v}
         self._publish(room, state_value, {
             "current_offset": current,
             "write": d["proposed"] is not None,
@@ -324,6 +383,8 @@ class HeatingOffset(hass.Hass):
             "target_reading_excludes_offset": d["target_reading_excludes_offset"],
             "reading_includes_offset": self.includes_offset,
             "daily_gaps": gaps,
+            "daily_outdoor": daily_outdoor,
+            "daily_valve_share": daily_valve_share,
             "raw_gaps": d["raw_gaps"],
             "rollback_offset": cfg.get("rollback_offset"),
             "version": VERSION,
